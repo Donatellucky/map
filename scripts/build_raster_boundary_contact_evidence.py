@@ -24,7 +24,7 @@ RELEASE = ROOT / "output" / "release"
 TOPOLOGY = ROOT / "output" / "topology"
 MAX_CONTOUR_RUN = 5
 ROW_CHUNK = 512
-MAX_POINTS_PER_PAIR = 5000
+MAX_POINTS_PER_PAIR = 48
 
 DIRECTIONS = [
     (0, 1, "horizontal"),
@@ -84,7 +84,7 @@ def main() -> None:
     registry_mask = np.zeros(count + 1, dtype=bool)
     registry_mask[list(id_by_component)] = True
 
-    samples = defaultdict(set)
+    samples = defaultdict(list)
     evidence_counts = defaultdict(int)
     min_run = {}
 
@@ -129,22 +129,31 @@ def main() -> None:
                     if key not in candidate_pairs:
                         continue
                     mask = (pairs[:, 0] == comp_a) & (pairs[:, 1] == comp_b)
-                    count_here = int(mask.sum())
-                    evidence_counts[key] += count_here
+                    evidence_counts[key] += int(mask.sum())
                     min_run[key] = min(run, min_run.get(key, run))
-                    # Midpoint between the two non-contour region pixels.
-                    # Coordinates are pixel-space and intentionally remain floats.
+                    # Deterministic reservoir sampling keeps a spatially useful
+                    # sample without retaining every raster contact in memory.
+                    bucket = samples[key]
                     for py, px in zip(yy[mask], xx[mask]):
+                        seen = evidence_counts[key] - int(mask.sum())
                         point = (
                             round(x_start + int(px) + dx * distance / 2, 2),
                             round(y0 + int(py) + dy * distance / 2, 2),
                         )
-                        if len(samples[key]) < MAX_POINTS_PER_PAIR:
-                            samples[key].add(point)
+                        slot = (
+                            seen * 1103515245
+                            + key[0] * 12345
+                            + key[1] * 2654435761
+                        ) % (seen + 1)
+                        if seen < MAX_POINTS_PER_PAIR:
+                            bucket.append(point)
+                        elif slot < MAX_POINTS_PER_PAIR:
+                            bucket[slot] = point
+                        evidence_counts[key] += 1
 
     features = []
     for key in sorted(candidate_pairs):
-        points = sorted(samples.get(key, ()))
+        points = sorted(set(samples.get(key, ())))
         if not points:
             continue
         province_a, province_b = candidate_meta[key]
@@ -179,7 +188,7 @@ def main() -> None:
         "candidate_pairs": len(candidate_pairs),
         "pairs_with_spatial_evidence": len(features),
         "total_sample_points": sum(feature["properties"]["samplePointCount"] for feature in features),
-        "max_points_per_pair": MAX_POINTS_PER_PAIR,
+        "max_points_per_pair": MAX_POINTS_PER_PAIR,\n        "sampling": "deterministic reservoir sample per pair; bounded memory",
         "max_contour_run_pixels": MAX_CONTOUR_RUN,
         "geometry_role": "diagnostic contact samples only; not shared boundary LineStrings",
         "coordinate_system": "source PNG pixels; origin top-left; x right; y down",
