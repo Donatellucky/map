@@ -51,6 +51,22 @@ jobs:
           SOURCE_PNG: ${{ github.workspace }}/${{ inputs.source_png }}
         run: python scripts/build_raster_adjacency_candidates.py
 
+      - name: Export raster boundary contact evidence
+        env:
+          SOURCE_PNG: ${{ github.workspace }}/${{ inputs.source_png }}
+        run: python scripts/build_raster_boundary_contact_evidence.py
+
+      - name: Extract provisional raster boundary lines
+        env:
+          SOURCE_PNG: ${{ github.workspace }}/${{ inputs.source_png }}
+        run: python scripts/build_provisional_raster_boundary_lines.py
+
+      - name: Build tiled provisional province boundary package
+        run: python scripts/build_boundary_line_package.py
+
+      - name: Validate tiled provisional province boundary package
+        run: python scripts/validate_boundary_line_package.py
+
       - name: Build provisional province adjacency graph
         run: python scripts/build_provisional_adjacency_graph.py
 

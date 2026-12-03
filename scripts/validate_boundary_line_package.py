@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Validate the tiled provisional boundary-line handoff package."""
+from __future__ import annotations
+
+import csv
+import json
+import math
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "output" / "boundaries"
+WIDTH, HEIGHT, TILE_SIZE = 10000, 10000, 1024
+
+
+def read_csv(path):
+    with path.open("r", encoding="utf-8-sig", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def fail(message):
+    raise SystemExit(f"Boundary package validation failed: {message}")
+
+
+def main():
+    manifest_path = OUT / "manifest.json"
+    summary_path = OUT / "summary.json"
+    pairs_path = OUT / "province_boundary_pairs.csv"
+    neighbors_path = OUT / "province_boundary_neighbors.json"
+    for path in (manifest_path, summary_path, pairs_path, neighbors_path):
+        if not path.is_file():
+            fail(f"missing {path.relative_to(ROOT)}")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    pairs = read_csv(pairs_path)
+    neighbors = json.loads(neighbors_path.read_text(encoding="utf-8"))
+
+    if manifest.get("status") != "passed" or summary.get("status") != "passed":
+        fail("manifest or summary status is not passed")
+    if manifest.get("authority") != "not_authoritative; do_not_use_as_gameplay_movement_rules":
+        fail("authority policy missing")
+    if manifest.get("source_geometry_modified") is not False:
+        fail("source geometry modification policy violated")
+    if manifest.get("province_ids_modified") is not False:
+        fail("province ID modification policy violated")
+    if manifest.get("simplification_applied") is not False:
+        fail("unexpected line simplification")
+    if manifest.get("gap_closing_applied") is not False:
+        fail("unexpected gap closing")
+    if manifest.get("source_dimensions") != [WIDTH, HEIGHT]:
+        fail("source dimensions mismatch")
+    if manifest.get("coordinate_system") != "source PNG pixels; origin top-left; x right; y down":
+        fail("coordinate contract mismatch")
+    if manifest.get("tile_scheme", {}).get("tile_size_pixels") != TILE_SIZE:
+        fail("tile size mismatch")
+
+    expected_pairs = manifest.get("candidate_pair_count")
+    if expected_pairs != len(pairs):
+        fail("candidate pair count mismatch")
+    if summary.get("candidate_pair_count") != len(pairs):
+        fail("summary pair count mismatch")
+
+    seen_pairs = set()
+    for row in pairs:
+        a, b = row["province_a"], row["province_b"]
+        key = tuple(sorted((a, b)))
+        if a == b or key in seen_pairs:
+            fail(f"invalid or duplicate province pair {key}")
+        seen_pairs.add(key)
+        if not (a.startswith("STF-") and b.startswith("STF-")):
+            fail(f"unexpected province ID format {key}")
+        if row["geometry_available"] not in ("true", "false"):
+            fail(f"invalid geometry_available for {key}")
+        if row["geometry_available"] == "true" and int(row["source_line_segments"]) < 1:
+            fail(f"geometry flag without source segments for {key}")
+        if row["geometry_available"] == "false" and int(row["source_line_segments"]) != 0:
+            fail(f"missing geometry flag conflicts with source segments for {key}")
+
+    expected_neighbors = {pid: set() for pid in neighbors}
+    for a, b in seen_pairs:
+        if a not in expected_neighbors or b not in expected_neighbors:
+            fail(f"neighbor index omits endpoint {a}/{b}")
+        expected_neighbors[a].add(b)
+        expected_neighbors[b].add(a)
+    for pid, values in neighbors.items():
+        if set(values) != expected_neighbors[pid]:
+            fail(f"neighbor list mismatch for {pid}")
+
+    tiles = manifest.get("tiles", [])
+    if len(tiles) != manifest.get("tile_count"):
+        fail("tile count mismatch")
+    tile_ids = set()
+    total_features = total_segments = 0
+    for tile in tiles:
+        tx, ty = int(tile["x"]), int(tile["y"])
+        tile_id = f"{tx}_{ty}"
+        if tile["tile_id"] != tile_id or tile_id in tile_ids:
+            fail(f"invalid or duplicate tile ID {tile_id}")
+        tile_ids.add(tile_id)
+        bounds = tile["bounds"]
+        x0, y0, x1, y1 = bounds
+        if not (0 <= x0 < x1 <= WIDTH and 0 <= y0 < y1 <= HEIGHT):
+            fail(f"invalid tile bounds {tile_id}")
+        path = OUT / tile["path"]
+        if not path.is_file():
+            fail(f"missing tile file {tile['path']}")
+        collection = json.loads(path.read_text(encoding="utf-8"))
+        if collection.get("properties", {}).get("tile_id") != tile_id:
+            fail(f"tile metadata mismatch {tile_id}")
+        if collection.get("properties", {}).get("bounds") != bounds:
+            fail(f"tile bounds metadata mismatch {tile_id}")
+        features = collection.get("features", [])
+        if len(features) != tile["pair_features"]:
+            fail(f"tile feature count mismatch {tile_id}")
+        total_features += len(features)
+        tile_segment_count = 0
+        for feature in features:
+            props = feature.get("properties", {})
+            if props.get("tile_id") != tile_id:
+                fail(f"feature tile ID mismatch {tile_id}")
+            if props.get("geometry_role") != "PROVISIONAL_PROVINCE_BOUNDARY_CANDIDATE":
+                fail(f"unexpected geometry role in {tile_id}")
+            if props.get("review_status") != "requires_visual_and_topology_review":
+                fail(f"review status missing in {tile_id}")
+            geometry = feature.get("geometry", {})
+            if geometry.get("type") != "MultiLineString":
+                fail(f"unexpected geometry type in {tile_id}")
+            for line in geometry.get("coordinates", []):
+                if len(line) < 2:
+                    fail(f"degenerate line in {tile_id}")
+                length = 0.0
+                for index, (x, y) in enumerate(line):
+                    if not (math.isfinite(x) and math.isfinite(y)):
+                        fail(f"non-finite coordinate in {tile_id}")
+                    if x < x0 - 1e-7 or x > x1 + 1e-7 or y < y0 - 1e-7 or y > y1 + 1e-7:
+                        fail(f"coordinate outside tile bounds in {tile_id}: {(x, y)}")
+                    if index:
+                        px, py = line[index - 1]
+                        length += math.hypot(x - px, y - py)
+                if length <= 0:
+                    fail(f"zero-length line in {tile_id}")
+                tile_segment_count += 1
+        if tile_segment_count != tile["line_segments"]:
+            fail(f"tile line segment count mismatch {tile_id}")
+        total_segments += tile_segment_count
+
+    if total_features != manifest.get("tile_pair_feature_count"):
+        fail("total tile pair feature count mismatch")
+    if total_segments != manifest.get("clipped_line_segment_count"):
+        fail("total clipped line segment count mismatch")
+    for key in ("candidate_pair_count", "pairs_with_geometry", "pairs_without_geometry",
+                "source_line_feature_count", "source_coordinate_count", "tile_count",
+                "tile_pair_feature_count", "clipped_line_segment_count"):
+        if summary.get(key) != manifest.get(key):
+            fail(f"summary/manifest mismatch: {key}")
+    if manifest.get("pairs_with_geometry", 0) + manifest.get("pairs_without_geometry", 0) != len(pairs):
+        fail("pair geometry totals do not reconcile")
+
+    print(json.dumps({
+        "status": "passed",
+        "candidate_pairs": len(pairs),
+        "pairs_with_geometry": manifest["pairs_with_geometry"],
+        "pairs_without_geometry": manifest["pairs_without_geometry"],
+        "tiles": len(tiles),
+        "tile_pair_features": total_features,
+        "clipped_line_segments": total_segments,
+        "checks": [
+            "pair uniqueness", "neighbor symmetry", "tile bounds",
+            "geometry validity", "coordinate bounds", "provisional authority policy",
+            "source geometry and province IDs unchanged",
+        ],
+    }, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
