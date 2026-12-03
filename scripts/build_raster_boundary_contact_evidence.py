@@ -129,13 +129,14 @@ def main() -> None:
                     if key not in candidate_pairs:
                         continue
                     mask = (pairs[:, 0] == comp_a) & (pairs[:, 1] == comp_b)
-                    evidence_counts[key] += int(mask.sum())
+                    count_here = int(mask.sum())
+                    seen_before = evidence_counts[key]
                     min_run[key] = min(run, min_run.get(key, run))
                     # Deterministic reservoir sampling keeps a spatially useful
                     # sample without retaining every raster contact in memory.
                     bucket = samples[key]
-                    for py, px in zip(yy[mask], xx[mask]):
-                        seen = evidence_counts[key] - int(mask.sum())
+                    for offset, (py, px) in enumerate(zip(yy[mask], xx[mask])):
+                        seen = seen_before + offset
                         point = (
                             round(x_start + int(px) + dx * distance / 2, 2),
                             round(y0 + int(py) + dy * distance / 2, 2),
@@ -149,7 +150,7 @@ def main() -> None:
                             bucket.append(point)
                         elif slot < MAX_POINTS_PER_PAIR:
                             bucket[slot] = point
-                        evidence_counts[key] += 1
+                    evidence_counts[key] = seen_before + count_here
 
     features = []
     for key in sorted(candidate_pairs):
