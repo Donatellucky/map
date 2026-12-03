@@ -129,32 +129,47 @@ def main() -> None:
                     if key not in candidate_pairs:
                         continue
                     mask = (pairs[:, 0] == comp_a) & (pairs[:, 1] == comp_b)
-                    count_here = int(mask.sum())
-                    seen_before = evidence_counts[key]
+                    selected = np.flatnonzero(mask)
+                    count_here = int(selected.size)
                     min_run[key] = min(run, min_run.get(key, run))
-                    # Deterministic reservoir sampling keeps a spatially useful
-                    # sample without retaining every raster contact in memory.
-                    bucket = samples[key]
-                    for offset, (py, px) in enumerate(zip(yy[mask], xx[mask])):
-                        seen = seen_before + offset
-                        point = (
-                            round(x_start + int(px) + dx * distance / 2, 2),
-                            round(y0 + int(py) + dy * distance / 2, 2),
+                    evidence_counts[key] += count_here
+
+                    # Keep the lowest deterministic coordinate hashes. This
+                    # gives a bounded, spatially distributed sample and avoids
+                    # Python loops over potentially millions of raster pixels.
+                    px_values = xx[selected].astype(np.uint64)
+                    py_values = yy[selected].astype(np.uint64)
+                    global_x = px_values + np.uint64(x_start)
+                    global_y = py_values + np.uint64(y0)
+                    hashes = (
+                        global_x * np.uint64(73856093)
+                        ^ global_y * np.uint64(19349663)
+                        ^ np.uint64(key[0]) * np.uint64(83492791)
+                        ^ np.uint64(key[1]) * np.uint64(2654435761)
+                    )
+                    take = min(MAX_POINTS_PER_PAIR, count_here)
+                    if count_here > take:
+                        chosen = np.argpartition(hashes, take - 1)[:take]
+                    else:
+                        chosen = np.arange(count_here)
+                    additions = [
+                        (
+                            int(hashes[index]),
+                            (
+                                round(float(global_x[index]) + dx * distance / 2, 2),
+                                round(float(global_y[index]) + dy * distance / 2, 2),
+                            ),
                         )
-                        slot = (
-                            seen * 1103515245
-                            + key[0] * 12345
-                            + key[1] * 2654435761
-                        ) % (seen + 1)
-                        if seen < MAX_POINTS_PER_PAIR:
-                            bucket.append(point)
-                        elif slot < MAX_POINTS_PER_PAIR:
-                            bucket[slot] = point
-                    evidence_counts[key] = seen_before + count_here
+                        for index in chosen
+                    ]
+                    bucket = samples[key]
+                    bucket.extend(additions)
+                    bucket.sort(key=lambda item: item[0])
+                    del bucket[MAX_POINTS_PER_PAIR:]
 
     features = []
     for key in sorted(candidate_pairs):
-        points = sorted(set(samples.get(key, ())))
+        points = sorted({point for _, point in samples.get(key, ())})
         if not points:
             continue
         province_a, province_b = candidate_meta[key]
