@@ -103,7 +103,7 @@ def main() -> None:
                     if dx > 0:
                         middle_x = slice(step, width - distance + step)
                     elif dx < 0:
-                        middle_x = slice(1 - step, width - step)
+                        middle_x = slice(distance - step, width - step)
                     else:
                         middle_x = slice(0, width)
                     valid &= contour[(slice(row_start, row_end), middle_x)]
