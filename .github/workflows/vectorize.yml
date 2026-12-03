@@ -56,6 +56,11 @@ jobs:
           SOURCE_PNG: ${{ github.workspace }}/${{ inputs.source_png }}
         run: python scripts/build_raster_boundary_contact_evidence.py
 
+      - name: Extract provisional raster boundary lines
+        env:
+          SOURCE_PNG: ${{ github.workspace }}/${{ inputs.source_png }}
+        run: python scripts/build_provisional_raster_boundary_lines.py
+
       - name: Build provisional province adjacency graph
         run: python scripts/build_provisional_adjacency_graph.py
 
