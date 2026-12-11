@@ -287,7 +287,7 @@ def main():
     summary = {
         "source_commit": source_commit,
         "raw_contact_evidence_semantics": "scan observations across directions and contour-run lengths; not independent samples and not a confidence score",
-        "pairs_with_line_output_by_status": {
+        "line_output_status_counts": {
             status: sum(1 for row in pair_diagnostics if row["line_output_status"] == status)
             for status in sorted({row["line_output_status"] for row in pair_diagnostics})
         },
