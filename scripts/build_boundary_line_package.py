@@ -25,6 +25,7 @@ BOUNDARIES = ROOT / "output" / "boundaries"
 SOURCE_LINES = TOPOLOGY / "provisional_raster_boundary_lines.geojson"
 SOURCE_SUMMARY = TOPOLOGY / "provisional_raster_boundary_lines_summary.json"
 CANDIDATES = TOPOLOGY / "raster_contour_adjacency_candidates.csv"
+REGISTRY = ROOT / "output" / "release" / "province_registry.csv"
 WIDTH = 10000
 HEIGHT = 10000
 TILE_SIZE = 1024
@@ -54,13 +55,17 @@ def tile_bounds(x: int, y: int):
 
 
 def main():
-    for path in (SOURCE_LINES, SOURCE_SUMMARY, CANDIDATES):
+    for path in (SOURCE_LINES, SOURCE_SUMMARY, CANDIDATES, REGISTRY):
         if not path.is_file():
             raise FileNotFoundError(path)
 
     source_summary = json.loads(SOURCE_SUMMARY.read_text(encoding="utf-8"))
     source = json.loads(SOURCE_LINES.read_text(encoding="utf-8"))
     candidate_rows = read_csv(CANDIDATES)
+    registry_rows = read_csv(REGISTRY)
+    province_ids = [row["province_id"] for row in registry_rows]
+    if len(province_ids) != len(set(province_ids)):
+        raise ValueError("Province registry contains duplicate IDs.")
 
     # Keep only cardinal candidates, matching the line-extraction stage.
     pair_meta = {}
@@ -112,7 +117,8 @@ def main():
         raise ValueError("Source feature count does not match extraction summary.")
 
     pair_rows = []
-    neighbors = defaultdict(set)
+    # Preserve a complete province index, including isolated provinces with no neighbors.
+    neighbors = {province_id: set() for province_id in province_ids}
     tile_segments = defaultdict(lambda: defaultdict(list))
     tile_pair_props = {}
     total_clipped_segments = 0
@@ -137,6 +143,8 @@ def main():
                 if has_geometry else "candidate_without_line_geometry"
             ),
         })
+        if province_a not in neighbors or province_b not in neighbors:
+            raise ValueError(f"Candidate pair references an unknown province: {province_a}, {province_b}")
         neighbors[province_a].add(province_b)
         neighbors[province_b].add(province_a)
         if not has_geometry:
