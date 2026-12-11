@@ -191,13 +191,15 @@ def main():
             x1 = int(math.floor(maxx / TILE_SIZE))
             y0 = int(math.floor(miny / TILE_SIZE))
             y1 = int(math.floor(maxy / TILE_SIZE))
-            # A line lying exactly on an internal tile seam belongs to both
-            # neighboring tiles, otherwise one viewport can miss the seam.
+            # Any individual segment lying on an internal tile seam belongs
+            # to both adjacent tiles. Inspect segments, not only the whole
+            # LineString bounds: a line may continue away from the seam.
             eps = 1e-9
-            if abs(maxx - minx) <= eps and minx > 0 and abs(minx / TILE_SIZE - round(minx / TILE_SIZE)) <= eps:
-                x0 -= 1
-            if abs(maxy - miny) <= eps and miny > 0 and abs(miny / TILE_SIZE - round(miny / TILE_SIZE)) <= eps:
-                y0 -= 1
+            for (ax, ay), (bx, by) in zip(coords, coords[1:]):
+                if abs(ax - bx) <= eps and ax > 0 and abs(ax / TILE_SIZE - round(ax / TILE_SIZE)) <= eps:
+                    x0 = min(x0, int(round(ax / TILE_SIZE)) - 1)
+                if abs(ay - by) <= eps and ay > 0 and abs(ay / TILE_SIZE - round(ay / TILE_SIZE)) <= eps:
+                    y0 = min(y0, int(round(ay / TILE_SIZE)) - 1)
             x0 = max(0, min(GRID_COLUMNS - 1, x0))
             x1 = max(0, min(GRID_COLUMNS - 1, x1))
             y0 = max(0, min(GRID_ROWS - 1, y0))
