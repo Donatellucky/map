@@ -27,13 +27,21 @@ def main():
     summary_path = OUT / "summary.json"
     pairs_path = OUT / "province_boundary_pairs.csv"
     neighbors_path = OUT / "province_boundary_neighbors.json"
-    for path in (manifest_path, summary_path, pairs_path, neighbors_path, REGISTRY):
+    diagnostics_path = ROOT / "output" / "topology" / "boundary_line_pair_diagnostics.csv"
+    for path in (manifest_path, summary_path, pairs_path, neighbors_path, diagnostics_path, REGISTRY):
         if not path.is_file():
             fail(f"missing {path.relative_to(ROOT)}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     pairs = read_csv(pairs_path)
+    diagnostics = read_csv(diagnostics_path)
+    diagnostics_by_pair = {}
+    for row in diagnostics:
+        key = tuple(sorted((row["province_a"], row["province_b"])))
+        if key in diagnostics_by_pair:
+            fail(f"duplicate line diagnostic pair {key}")
+        diagnostics_by_pair[key] = row
     neighbors = json.loads(neighbors_path.read_text(encoding="utf-8"))
     registry = read_csv(REGISTRY)
     province_ids = {row["province_id"] for row in registry}
@@ -70,6 +78,8 @@ def main():
         fail("summary pair count mismatch")
 
     seen_pairs = set()
+    if len(diagnostics_by_pair) != len(pairs):
+        fail("line diagnostic pair count does not match boundary pair registry")
     for row in pairs:
         a, b = row["province_a"], row["province_b"]
         key = tuple(sorted((a, b)))
@@ -86,6 +96,15 @@ def main():
             fail(f"geometry flag without source segments for {key}")
         if row["geometry_available"] == "false" and int(row["source_line_segments"]) != 0:
             fail(f"missing geometry flag conflicts with source segments for {key}")
+        diagnostic = diagnostics_by_pair.get(key)
+        if diagnostic is None:
+            fail(f"missing line trace diagnostic for {key}")
+        for field in ("unique_midpoint_count", "isolated_midpoint_count", "endpoint_midpoint_count",
+                      "branch_node_count", "line_output_status"):
+            if row.get(field) != diagnostic.get(field):
+                fail(f"line diagnostic mismatch for {key}: {field}")
+        if (row["geometry_available"] == "true") != (diagnostic["line_output_status"] == "line_output"):
+            fail(f"line output status conflicts with geometry availability for {key}")
 
     expected_neighbors = {pid: set() for pid in province_ids}
     for a, b in seen_pairs:
@@ -166,6 +185,10 @@ def main():
             fail(f"summary/manifest mismatch: {key}")
     if manifest.get("pairs_with_geometry", 0) + manifest.get("pairs_without_geometry", 0) != len(pairs):
         fail("pair geometry totals do not reconcile")
+    if manifest.get("source_commit") != json.loads((ROOT / "output" / "topology" / "provisional_raster_boundary_lines_summary.json").read_text(encoding="utf-8")).get("source_commit"):
+        fail("boundary package source commit differs from line extraction source commit")
+    if len(diagnostics_by_pair) != manifest.get("candidate_pair_count"):
+        fail("line diagnostics do not cover all boundary candidate pairs")
 
     print(json.dumps({
         "status": "passed",
@@ -176,8 +199,8 @@ def main():
         "tile_pair_features": total_features,
         "clipped_line_segments": total_segments,
         "checks": [
-            "pair uniqueness", "neighbor symmetry", "tile bounds",
-            "geometry validity", "coordinate bounds", "provisional authority policy",
+            "pair uniqueness", "neighbor symmetry", "line-diagnostic parity",
+            "tile bounds", "geometry validity", "coordinate bounds", "provisional authority policy",
             "source geometry and province IDs unchanged",
         ],
     }, ensure_ascii=False, indent=2))
