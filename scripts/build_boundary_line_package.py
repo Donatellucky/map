@@ -62,6 +62,16 @@ def main():
     source_summary = json.loads(SOURCE_SUMMARY.read_text(encoding="utf-8"))
     source = json.loads(SOURCE_LINES.read_text(encoding="utf-8"))
     candidate_rows = read_csv(CANDIDATES)
+    diagnostics_path = TOPOLOGY / "boundary_line_pair_diagnostics.csv"
+    if not diagnostics_path.is_file():
+        raise FileNotFoundError(diagnostics_path)
+    diagnostic_rows = read_csv(diagnostics_path)
+    diagnostics_by_pair = {}
+    for row in diagnostic_rows:
+        key = tuple(sorted((row["province_a"], row["province_b"])))
+        if key in diagnostics_by_pair:
+            raise ValueError(f"Duplicate line diagnostic pair: {key}")
+        diagnostics_by_pair[key] = row
     registry_rows = read_csv(REGISTRY)
     province_ids = [row["province_id"] for row in registry_rows]
     if len(province_ids) != len(set(province_ids)):
@@ -86,6 +96,9 @@ def main():
             "contact_evidence_count": int(row["contact_evidence_count"]),
             "directions": row["directions"],
         }
+    candidate_pair_ids = {tuple(sorted((m["province_a"], m["province_b"]))) for m in pair_meta.values()}
+    if set(diagnostics_by_pair) != candidate_pair_ids:
+        raise ValueError("Line diagnostics do not cover the exact cardinal candidate pair set.")
 
     # Aggregate source LineStrings by the stable province-pair identity.
     segments_by_pair = defaultdict(list)
@@ -128,6 +141,7 @@ def main():
         segments = segments_by_pair.get(component_pair, [])
         province_a, province_b = meta["province_a"], meta["province_b"]
         has_geometry = bool(segments)
+        diagnostic = diagnostics_by_pair[tuple(sorted((province_a, province_b)))]
         pair_rows.append({
             "province_a": province_a,
             "province_b": province_b,
@@ -142,6 +156,11 @@ def main():
                 "provisional_geometry_available"
                 if has_geometry else "candidate_without_line_geometry"
             ),
+            "unique_midpoint_count": int(diagnostic["unique_midpoint_count"]),
+            "isolated_midpoint_count": int(diagnostic["isolated_midpoint_count"]),
+            "endpoint_midpoint_count": int(diagnostic["endpoint_midpoint_count"]),
+            "branch_node_count": int(diagnostic["branch_node_count"]),
+            "line_output_status": diagnostic["line_output_status"],
         })
         if province_a not in neighbors or province_b not in neighbors:
             raise ValueError(f"Candidate pair references an unknown province: {province_a}, {province_b}")
@@ -168,10 +187,21 @@ def main():
             if line.is_empty or line.length == 0:
                 continue
             minx, miny, maxx, maxy = line.bounds
-            x0 = max(0, min(GRID_COLUMNS - 1, int(math.floor(minx / TILE_SIZE))))
-            x1 = max(0, min(GRID_COLUMNS - 1, int(math.floor(maxx / TILE_SIZE))))
-            y0 = max(0, min(GRID_ROWS - 1, int(math.floor(miny / TILE_SIZE))))
-            y1 = max(0, min(GRID_ROWS - 1, int(math.floor(maxy / TILE_SIZE))))
+            x0 = int(math.floor(minx / TILE_SIZE))
+            x1 = int(math.floor(maxx / TILE_SIZE))
+            y0 = int(math.floor(miny / TILE_SIZE))
+            y1 = int(math.floor(maxy / TILE_SIZE))
+            # A line lying exactly on an internal tile seam belongs to both
+            # neighboring tiles, otherwise one viewport can miss the seam.
+            eps = 1e-9
+            if abs(maxx - minx) <= eps and minx > 0 and abs(minx / TILE_SIZE - round(minx / TILE_SIZE)) <= eps:
+                x0 -= 1
+            if abs(maxy - miny) <= eps and miny > 0 and abs(miny / TILE_SIZE - round(miny / TILE_SIZE)) <= eps:
+                y0 -= 1
+            x0 = max(0, min(GRID_COLUMNS - 1, x0))
+            x1 = max(0, min(GRID_COLUMNS - 1, x1))
+            y0 = max(0, min(GRID_ROWS - 1, y0))
+            y1 = max(0, min(GRID_ROWS - 1, y1))
             for ty in range(y0, y1 + 1):
                 for tx in range(x0, x1 + 1):
                     bounds = tile_bounds(tx, ty)
@@ -231,6 +261,8 @@ def main():
         "province_a", "province_b", "source_component_a", "source_component_b",
         "min_contour_pixels", "contact_evidence_count", "directions",
         "source_line_segments", "geometry_available", "status",
+        "unique_midpoint_count", "isolated_midpoint_count", "endpoint_midpoint_count",
+        "branch_node_count", "line_output_status",
     ]
     with (BOUNDARIES / "province_boundary_pairs.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=pair_fields)
@@ -251,6 +283,8 @@ def main():
         "geometry_role": "provisional province-to-province boundary candidates",
         "authority": "not_authoritative; do_not_use_as_gameplay_movement_rules",
         "source_commit": source_summary.get("source_commit"),
+        "raw_contact_evidence_semantics": source_summary.get("raw_contact_evidence_semantics"),
+        "pairs_without_line_output_by_status": source_summary.get("pairs_with_line_output_by_status"),
         "source_dimensions": [WIDTH, HEIGHT],
         "coordinate_system": "source PNG pixels; origin top-left; x right; y down",
         "tile_scheme": {
