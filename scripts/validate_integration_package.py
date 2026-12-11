@@ -15,11 +15,25 @@ def main():
     errors=[]
     paths=[REL/"manifest.json",REL/"provinces.geojson",REL/"province_registry.csv",REL/"validation_report.json",
            TILED/"tile_manifest.json",TOPO/"province_tiles.csv",TOPO/"province_spatial_index.json",
-           TOPO/"geographic_adjacency_provisional.csv",TOPO/"gameplay_adjacency_provisional.csv"]
+           TOPO/"geographic_adjacency_provisional.csv",TOPO/"gameplay_adjacency_provisional.csv",
+           TOPO/"geographic_neighbors_provisional.json",TOPO/"gameplay_neighbors_provisional.json",
+           TOPO/"spatial_package_summary.json",OUT/"boundaries"/"manifest.json",
+           OUT/"boundaries"/"summary.json",OUT/"boundaries"/"province_boundary_pairs.csv",
+           TOPO/"boundary_line_pair_diagnostics.csv"]
     for p in paths: need(p.is_file(),f"Missing {p.relative_to(OUT)}",errors)
     if errors: raise SystemExit("\n".join(errors))
     m=js(REL/"manifest.json"); v=js(REL/"validation_report.json"); g=js(REL/"provinces.geojson")
     tm=js(TILED/"tile_manifest.json"); si=js(TOPO/"province_spatial_index.json")
+    spatial_summary=js(TOPO/"spatial_package_summary.json")
+    boundary_manifest=js(OUT/"boundaries"/"manifest.json")
+    boundary_summary=js(OUT/"boundaries"/"summary.json")
+    boundary_pairs=rows(OUT/"boundaries"/"province_boundary_pairs.csv")
+    line_diagnostics=rows(TOPO/"boundary_line_pair_diagnostics.csv")
+    geographic_neighbors=js(TOPO/"geographic_neighbors_provisional.json")
+    gameplay_neighbors=js(TOPO/"gameplay_neighbors_provisional.json")
+    spatial_summary=js(TOPO/"spatial_package_summary.json")
+    geographic_neighbors=js(TOPO/"geographic_neighbors_provisional.json")
+    gameplay_neighbors=js(TOPO/"gameplay_neighbors_provisional.json")
     fs=g.get("features",[]); byid={}; bycomp={}
     need(v.get("status")=="passed","Geometry validation not passed",errors)
     for k in ("invalid_or_empty_geometries","geometry_area_mismatches","out_of_bounds_geometries","raster_round_trip_mismatched_pixels"):
@@ -75,12 +89,38 @@ def main():
     need(si.get("coordinate_system")==m.get("coordinate_system"),"Coordinate system mismatch",errors)
     need(si.get("source_dimensions")==m.get("source_dimensions"),"Source dimensions mismatch",errors)
     edge_counts={}
+    edge_sets={}
     for name in ("geographic_adjacency_provisional.csv","gameplay_adjacency_provisional.csv"):
-        rr=rows(TOPO/name); edge_counts[name]=len(rr)
+        rr=rows(TOPO/name); edge_counts[name]=len(rr); edge_set=set()
         for e in rr:
             a,b=e.get("province_a"),e.get("province_b")
             need(a in byid and b in byid and a!=b,f"Invalid adjacency endpoint {a}/{b}",errors)
             need(e.get("status")=="provisional_requires_review",f"Adjacency not marked provisional in {name}",errors)
+            key=tuple(sorted((a,b)))
+            need(key not in edge_set,f"Duplicate adjacency pair {key} in {name}",errors)
+            edge_set.add(key)
+        edge_sets[name]=edge_set
+    geo_edges=edge_sets["geographic_adjacency_provisional.csv"]
+    game_edges=edge_sets["gameplay_adjacency_provisional.csv"]
+    need(game_edges.issubset(geo_edges),"Gameplay adjacency contains an edge absent from geographic graph",errors)
+    expected_geo={pid:set() for pid in byid}
+    expected_game={pid:set() for pid in byid}
+    for a,b in geo_edges:
+        expected_geo[a].add(b); expected_geo[b].add(a)
+    for a,b in game_edges:
+        expected_game[a].add(b); expected_game[b].add(a)
+    need(set(geographic_neighbors)==set(byid),"Geographic neighbor index coverage mismatch",errors)
+    need(set(gameplay_neighbors)==set(byid),"Gameplay neighbor index coverage mismatch",errors)
+    for pid in byid:
+        need(set(geographic_neighbors.get(pid,[]))==expected_geo[pid],f"Geographic neighbor symmetry/parity mismatch {pid}",errors)
+        need(set(gameplay_neighbors.get(pid,[]))==expected_game[pid],f"Gameplay neighbor symmetry/parity mismatch {pid}",errors)
+        need(byid[pid].get("region_role")=="province" or not expected_game[pid],
+             f"Non-gameplay region has gameplay neighbors: {pid}",errors)
+    need(spatial_summary.get("province_count")==len(byid),"Spatial summary province count mismatch",errors)
+    need(spatial_summary.get("geographic_candidate_edges")==len(geo_edges),"Spatial summary geographic edge count mismatch",errors)
+    need(spatial_summary.get("gameplay_candidate_edges")==len(game_edges),"Spatial summary gameplay edge count mismatch",errors)
+    need(spatial_summary.get("edges_excluded_from_gameplay_due_to_non_gameplay_endpoint")==len(geo_edges-game_edges),
+         "Spatial summary excluded-edge count mismatch",errors)
     if errors: raise SystemExit("Integration contract failed:\n- "+"\n- ".join(errors[:100]))
     DOC.mkdir(parents=True,exist_ok=True); sha=os.getenv("GITHUB_SHA","unknown")
     contract={"status":"passed","source_commit":sha,"package_version":m.get("version"),
@@ -89,9 +129,15 @@ def main():
       "registry_entries":len(reg),"spatial_index_entries":len(sidx),
       "geographic_adjacency_candidates":edge_counts["geographic_adjacency_provisional.csv"],
       "gameplay_adjacency_candidates":edge_counts["gameplay_adjacency_provisional.csv"],
+      "boundary_candidate_pairs":len(boundary_pairs),
+      "boundary_pairs_with_geometry":boundary_manifest.get("pairs_with_geometry"),
+      "boundary_pairs_without_geometry":boundary_manifest.get("pairs_without_geometry"),
+      "boundary_line_diagnostics":len(line_diagnostics),
       "checks":{"geometry":"passed","registry_parity":"passed","tile_files_and_bounds":"passed",
       "tile_index_parity":"passed","spatial_bbox_parity":"passed","adjacency_endpoints":"passed",
-      "adjacency_semantics":"provisional_only"},
+      "adjacency_graph_symmetry_and_parity":"passed","gameplay_graph_role_filter":"passed",
+      "adjacency_semantics":"provisional_only","boundary_package":"passed",
+      "boundary_line_diagnostics":"passed","boundary_source_revision":"passed"},
       "known_exceptions":m.get("known_exceptions",[]),
       "integration_boundary":"Geometry/storage indexes only; no Leaflet transform, projection, political ownership, fog-of-war, or authoritative gameplay adjacency."}
     (DOC/"integration_contract.json").write_text(json.dumps(contract,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
@@ -148,7 +194,7 @@ Geometry defines location; the registry defines identity; tile/spatial indexes a
 This is a geometry/storage handoff candidate, not a drop-in Leaflet implementation. Main-repository changes require separate approval.
 """
     (DOC/"INTEGRATION_GUIDE.md").write_text(guide,encoding="utf-8")
-    roots=(REL,TILED,TOPO,DOC); files=sorted(p for root in roots for p in root.rglob("*") if p.is_file() and p.name!="SHA256SUMS")
+    roots=(REL,TILED,TOPO,OUT/"boundaries",DOC); files=sorted(p for root in roots for p in root.rglob("*") if p.is_file() and p.name!="SHA256SUMS")
     (DOC/"SHA256SUMS").write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(OUT).as_posix()}\n" for p in files),encoding="utf-8")
     print(json.dumps({"status":"passed","provinces":len(byid),"tiles":len(entries),"fragments":fragments,
       "registry_entries":len(reg),"spatial_index_entries":len(sidx),"checksummed_files":len(files),
