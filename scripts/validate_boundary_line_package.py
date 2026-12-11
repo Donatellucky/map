@@ -198,7 +198,14 @@ def main():
     tile_coords = {(int(tile["x"]), int(tile["y"])) for tile in tiles}
     for orientation, seam_index, tile_id in seam_presence:
         tx, ty = map(int, tile_id.split("_"))
-        expected = {(tx - 1, ty), (tx, ty)} if orientation == "vertical" else {(tx, ty - 1), (tx, ty)}
+        # The seam index identifies the grid line itself. Use it to
+        # derive the two adjacent tile coordinates; the current tile ID
+        # only supplies the coordinate along the seam.
+        expected = (
+            {(seam_index - 1, ty), (seam_index, ty)}
+            if orientation == "vertical"
+            else {(tx, seam_index - 1), (tx, seam_index)}
+        )
         valid_expected = {(x, y) for x, y in expected
                           if 0 <= x < (WIDTH + TILE_SIZE - 1) // TILE_SIZE
                           and 0 <= y < (HEIGHT + TILE_SIZE - 1) // TILE_SIZE}
