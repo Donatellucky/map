@@ -284,7 +284,7 @@ def main():
         "authority": "not_authoritative; do_not_use_as_gameplay_movement_rules",
         "source_commit": source_summary.get("source_commit"),
         "raw_contact_evidence_semantics": source_summary.get("raw_contact_evidence_semantics"),
-        "pairs_without_line_output_by_status": source_summary.get("pairs_with_line_output_by_status"),
+        "line_output_status_counts": source_summary.get("line_output_status_counts"),
         "source_dimensions": [WIDTH, HEIGHT],
         "coordinate_system": "source PNG pixels; origin top-left; x right; y down",
         "tile_scheme": {
