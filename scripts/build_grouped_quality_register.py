@@ -56,6 +56,21 @@ def main() -> None:
     degree_rows = read_csv(TOPOLOGY / "provisional_province_degrees.csv")
     isolated = [r for r in degree_rows if int(r["candidate_degree"]) == 0]
     high_degree = [r for r in degree_rows if int(r["candidate_degree"]) >= 30]
+    high_degree_details = []
+    for row in high_degree:
+        # Resolve the source component through canonical feature properties;
+        # permanent IDs are not component labels.
+        feature = next((f for f in features if f["properties"].get("province_id") == row["province_id"]), None)
+        props = feature["properties"] if feature else {}
+        high_degree_details.append({
+            "province_id": row["province_id"],
+            "source_component": props.get("source_component"),
+            "candidate_degree": int(row["candidate_degree"]),
+            "pixel_area": int(row["pixel_area"]),
+            "province_class": props.get("province_class", "unclassified"),
+            "region_role": props.get("region_role", "province"),
+            "review_status": props.get("review_status", "not_reviewed"),
+        })
     diagonal = read_csv(TOPOLOGY / "diagonal_only_contacts.csv")
     near = read_csv(TOPOLOGY / "near_boundary_candidates.csv")
     spatial = json.loads((TOPOLOGY / "spatial_package_summary.json").read_text(encoding="utf-8"))
@@ -91,8 +106,8 @@ def main() -> None:
             "group": "Abnormally high candidate degree",
             "count": len(high_degree),
             "severity": "medium",
-            "policy": "Interpret in light of region role and area; large non-gameplay regions can naturally touch many provinces.",
-            "next_action": "Exclude non-gameplay areas from gameplay graph; retain geographic links.",
+            "policy": "Treat candidate degree as a diagnostic outlier, not a confirmed error; inspect the actual region role, area and raster context.",
+            "next_action": "Review listed high-degree regions against source map; do not infer non-gameplay status from degree.",
         },
         {
             "group_id": "GEO-05",
@@ -186,6 +201,7 @@ def main() -> None:
         "probable_noise_retained": tiny_counts.get("probable_noise", 0),
         "isolated_geographic_regions": len(isolated),
         "high_degree_regions_30_plus": len(high_degree),
+        "high_degree_region_details": high_degree_details,
         "diagonal_only_contacts": len(diagonal),
         "near_boundary_pairs": len(near),
         "known_merged_regions": len(validation.get("known_merged_components_pending_split", [])),
