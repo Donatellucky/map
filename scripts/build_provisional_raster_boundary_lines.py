@@ -63,7 +63,13 @@ def trace_segments(points: set[tuple[int, int]]):
                     adjacent.append(candidate)
         neighbours[(x, y)] = adjacent
 
-    branch_nodes = sum(1 for values in neighbours.values() if len(values) > 2)
+    degrees = [len(values) for values in neighbours.values()]
+    branch_nodes = sum(1 for degree in degrees if degree > 2)
+    trace_stats = {
+        "isolated_midpoints": sum(1 for degree in degrees if degree == 0),
+        "endpoint_midpoints": sum(1 for degree in degrees if degree == 1),
+        "branch_nodes": branch_nodes,
+    }
     visited_edges = set()
     segments = []
 
@@ -112,7 +118,7 @@ def trace_segments(points: set[tuple[int, int]]):
                 compact.append(point)
         if len(compact) >= MIN_SEGMENT_POINTS:
             output.append([[x / 2, y / 2] for x, y in compact])
-    return output, branch_nodes
+    return output, trace_stats
 
 
 def main():
@@ -136,7 +142,12 @@ def main():
         if not ({"horizontal", "vertical"} & directions):
             continue
         key = tuple(sorted((int(row["source_component_a"]), int(row["source_component_b"]))))
-        candidate_meta[key] = (row["province_a"], row["province_b"])
+        candidate_meta[key] = {
+            "province_a": row["province_a"],
+            "province_b": row["province_b"],
+            "min_contour_pixels": int(row["min_contour_pixels"]),
+            "contact_evidence_count": int(row["contact_evidence_count"]),
+        }
 
     rgba = np.asarray(Image.open(SOURCE).convert("RGBA"))
     alpha = rgba[:, :, 3]
@@ -201,16 +212,41 @@ def main():
     features = []
     total_points = total_segments = total_branches = 0
     pairs_without_lines = []
+    pair_diagnostics = []
     for key in sorted(candidate_meta):
+        meta = candidate_meta[key]
+        province_a, province_b = meta["province_a"], meta["province_b"]
         points = points_by_pair.get(key, set())
-        if not points:
-            pairs_without_lines.append(candidate_meta[key][0] + "|" + candidate_meta[key][1])
-            continue
-        segments, branches = trace_segments(points)
+        if points:
+            segments, trace_stats = trace_segments(points)
+        else:
+            segments, trace_stats = [], {"isolated_midpoints": 0, "endpoint_midpoints": 0, "branch_nodes": 0}
+        branch_count = trace_stats["branch_nodes"]
         total_points += len(points)
         total_segments += len(segments)
-        total_branches += branches
-        province_a, province_b = candidate_meta[key]
+        total_branches += branch_count
+        if segments:
+            line_status = "line_output"
+        elif not points:
+            line_status = "no_midpoint_evidence"
+        elif trace_stats["isolated_midpoints"] == len(points):
+            line_status = "isolated_midpoints_no_segment"
+        else:
+            line_status = "no_traceable_segment"
+        pair_diagnostics.append({
+            "province_a": province_a,
+            "province_b": province_b,
+            "source_component_a": key[0],
+            "source_component_b": key[1],
+            "min_contour_pixels": meta["min_contour_pixels"],
+            "raw_contact_evidence_count": meta["contact_evidence_count"],
+            "unique_midpoint_count": len(points),
+            "isolated_midpoint_count": trace_stats["isolated_midpoints"],
+            "endpoint_midpoint_count": trace_stats["endpoint_midpoints"],
+            "branch_node_count": branch_count,
+            "line_segment_count": len(segments),
+            "line_output_status": line_status,
+        })
         if not segments:
             pairs_without_lines.append(province_a + "|" + province_b)
             continue
@@ -242,12 +278,25 @@ def main():
     (TOPOLOGY / "provisional_raster_boundary_lines.geojson").write_text(
         json.dumps(collection, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
     )
+    with (TOPOLOGY / "boundary_line_pair_diagnostics.csv").open("w", encoding="utf-8", newline="") as stream:
+        fields = list(pair_diagnostics[0]) if pair_diagnostics else []
+        writer = csv.DictWriter(stream, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(pair_diagnostics)
+    source_commit = os.environ.get("GITHUB_SHA") or None
     summary = {
+        "source_commit": source_commit,
+        "raw_contact_evidence_semantics": "scan observations across directions and contour-run lengths; not independent samples and not a confidence score",
+        "pairs_with_line_output_by_status": {
+            status: sum(1 for row in pair_diagnostics if row["line_output_status"] == status)
+            for status in sorted({row["line_output_status"] for row in pair_diagnostics})
+        },
         "status": "passed",
         "source_dimensions": [width, height],
         "cardinal_candidate_pairs": len(candidate_meta),
         "pairs_with_line_output": len(candidate_meta) - len(pairs_without_lines),
         "pairs_without_line_output": len(pairs_without_lines),
+        "pair_diagnostics_count": len(pair_diagnostics),
         "line_features": len(features),
         "contact_midpoint_pixels": total_points,
         "line_segments": total_segments,
