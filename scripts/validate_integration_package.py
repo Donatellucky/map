@@ -25,6 +25,9 @@ def main():
     spatial_summary=js(TOPO/"spatial_package_summary.json")
     geographic_neighbors=js(TOPO/"geographic_neighbors_provisional.json")
     gameplay_neighbors=js(TOPO/"gameplay_neighbors_provisional.json")
+    spatial_summary=js(TOPO/"spatial_package_summary.json")
+    geographic_neighbors=js(TOPO/"geographic_neighbors_provisional.json")
+    gameplay_neighbors=js(TOPO/"gameplay_neighbors_provisional.json")
     fs=g.get("features",[]); byid={}; bycomp={}
     need(v.get("status")=="passed","Geometry validation not passed",errors)
     for k in ("invalid_or_empty_geometries","geometry_area_mismatches","out_of_bounds_geometries","raster_round_trip_mismatched_pixels"):
