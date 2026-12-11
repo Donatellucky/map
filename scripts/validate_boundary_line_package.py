@@ -121,6 +121,7 @@ def main():
         fail("tile count mismatch")
     tile_ids = set()
     total_features = total_segments = 0
+    seam_presence = set()
     for tile in tiles:
         tx, ty = int(tile["x"]), int(tile["y"])
         tile_id = f"{tx}_{ty}"
@@ -156,6 +157,11 @@ def main():
             if geometry.get("type") != "MultiLineString":
                 fail(f"unexpected geometry type in {tile_id}")
             for line in geometry.get("coordinates", []):
+                for (ax, ay), (bx, by) in zip(line, line[1:]):
+                    if abs(ax - bx) <= 1e-9 and 0 < ax < WIDTH and abs(ax / TILE_SIZE - round(ax / TILE_SIZE)) <= 1e-9:
+                        seam_presence.add(("vertical", int(round(ax / TILE_SIZE)), tile_id))
+                    if abs(ay - by) <= 1e-9 and 0 < ay < HEIGHT and abs(ay / TILE_SIZE - round(ay / TILE_SIZE)) <= 1e-9:
+                        seam_presence.add(("horizontal", int(round(ay / TILE_SIZE)), tile_id))
                 if len(line) < 2:
                     fail(f"degenerate line in {tile_id}")
                 length = 0.0
@@ -189,6 +195,19 @@ def main():
         fail("boundary package source commit differs from line extraction source commit")
     if len(diagnostics_by_pair) != manifest.get("candidate_pair_count"):
         fail("line diagnostics do not cover all boundary candidate pairs")
+    tile_coords = {(int(tile["x"]), int(tile["y"])) for tile in tiles}
+    for orientation, seam_index, tile_id in seam_presence:
+        tx, ty = map(int, tile_id.split("_"))
+        expected = {(tx - 1, ty), (tx, ty)} if orientation == "vertical" else {(tx, ty - 1), (tx, ty)}
+        valid_expected = {(x, y) for x, y in expected
+                          if 0 <= x < (WIDTH + TILE_SIZE - 1) // TILE_SIZE
+                          and 0 <= y < (HEIGHT + TILE_SIZE - 1) // TILE_SIZE}
+        if not valid_expected.issubset(tile_coords):
+            fail(f"manifest omits tile required by seam line {orientation} {seam_index} near {tile_id}")
+        for x, y in valid_expected:
+            neighbor_path = OUT / "tiles" / str(y) / f"{x}.geojson"
+            if not neighbor_path.is_file():
+                fail(f"missing neighboring tile for seam line: {x}_{y}")
 
     print(json.dumps({
         "status": "passed",
