@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output" / "boundaries"
+REGISTRY = ROOT / "output" / "release" / "province_registry.csv"
 WIDTH, HEIGHT, TILE_SIZE = 10000, 10000, 1024
 
 
@@ -26,7 +27,7 @@ def main():
     summary_path = OUT / "summary.json"
     pairs_path = OUT / "province_boundary_pairs.csv"
     neighbors_path = OUT / "province_boundary_neighbors.json"
-    for path in (manifest_path, summary_path, pairs_path, neighbors_path):
+    for path in (manifest_path, summary_path, pairs_path, neighbors_path, REGISTRY):
         if not path.is_file():
             fail(f"missing {path.relative_to(ROOT)}")
 
@@ -34,6 +35,14 @@ def main():
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     pairs = read_csv(pairs_path)
     neighbors = json.loads(neighbors_path.read_text(encoding="utf-8"))
+    registry = read_csv(REGISTRY)
+    province_ids = {row["province_id"] for row in registry}
+    if len(province_ids) != len(registry):
+        fail("province registry contains duplicate IDs")
+    if set(neighbors) != province_ids:
+        missing = sorted(province_ids - set(neighbors))
+        extra = sorted(set(neighbors) - province_ids)
+        fail(f"neighbor index does not cover the province registry; missing={missing[:10]}, extra={extra[:10]}")
 
     if manifest.get("status") != "passed" or summary.get("status") != "passed":
         fail("manifest or summary status is not passed")
@@ -69,6 +78,8 @@ def main():
         seen_pairs.add(key)
         if not (a.startswith("STF-") and b.startswith("STF-")):
             fail(f"unexpected province ID format {key}")
+        if a not in province_ids or b not in province_ids:
+            fail(f"pair references province absent from registry: {key}")
         if row["geometry_available"] not in ("true", "false"):
             fail(f"invalid geometry_available for {key}")
         if row["geometry_available"] == "true" and int(row["source_line_segments"]) < 1:
@@ -76,7 +87,7 @@ def main():
         if row["geometry_available"] == "false" and int(row["source_line_segments"]) != 0:
             fail(f"missing geometry flag conflicts with source segments for {key}")
 
-    expected_neighbors = {pid: set() for pid in neighbors}
+    expected_neighbors = {pid: set() for pid in province_ids}
     for a, b in seen_pairs:
         if a not in expected_neighbors or b not in expected_neighbors:
             fail(f"neighbor index omits endpoint {a}/{b}")
