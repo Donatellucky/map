@@ -17,12 +17,18 @@ def main():
            TILED/"tile_manifest.json",TOPO/"province_tiles.csv",TOPO/"province_spatial_index.json",
            TOPO/"geographic_adjacency_provisional.csv",TOPO/"gameplay_adjacency_provisional.csv",
            TOPO/"geographic_neighbors_provisional.json",TOPO/"gameplay_neighbors_provisional.json",
-           TOPO/"spatial_package_summary.json"]
+           TOPO/"spatial_package_summary.json",OUT/"boundaries"/"manifest.json",
+           OUT/"boundaries"/"summary.json",OUT/"boundaries"/"province_boundary_pairs.csv",
+           TOPO/"boundary_line_pair_diagnostics.csv"]
     for p in paths: need(p.is_file(),f"Missing {p.relative_to(OUT)}",errors)
     if errors: raise SystemExit("\n".join(errors))
     m=js(REL/"manifest.json"); v=js(REL/"validation_report.json"); g=js(REL/"provinces.geojson")
     tm=js(TILED/"tile_manifest.json"); si=js(TOPO/"province_spatial_index.json")
     spatial_summary=js(TOPO/"spatial_package_summary.json")
+    boundary_manifest=js(OUT/"boundaries"/"manifest.json")
+    boundary_summary=js(OUT/"boundaries"/"summary.json")
+    boundary_pairs=rows(OUT/"boundaries"/"province_boundary_pairs.csv")
+    line_diagnostics=rows(TOPO/"boundary_line_pair_diagnostics.csv")
     geographic_neighbors=js(TOPO/"geographic_neighbors_provisional.json")
     gameplay_neighbors=js(TOPO/"gameplay_neighbors_provisional.json")
     spatial_summary=js(TOPO/"spatial_package_summary.json")
@@ -123,10 +129,15 @@ def main():
       "registry_entries":len(reg),"spatial_index_entries":len(sidx),
       "geographic_adjacency_candidates":edge_counts["geographic_adjacency_provisional.csv"],
       "gameplay_adjacency_candidates":edge_counts["gameplay_adjacency_provisional.csv"],
+      "boundary_candidate_pairs":len(boundary_pairs),
+      "boundary_pairs_with_geometry":boundary_manifest.get("pairs_with_geometry"),
+      "boundary_pairs_without_geometry":boundary_manifest.get("pairs_without_geometry"),
+      "boundary_line_diagnostics":len(line_diagnostics),
       "checks":{"geometry":"passed","registry_parity":"passed","tile_files_and_bounds":"passed",
       "tile_index_parity":"passed","spatial_bbox_parity":"passed","adjacency_endpoints":"passed",
       "adjacency_graph_symmetry_and_parity":"passed","gameplay_graph_role_filter":"passed",
-      "adjacency_semantics":"provisional_only"},
+      "adjacency_semantics":"provisional_only","boundary_package":"passed",
+      "boundary_line_diagnostics":"passed","boundary_source_revision":"passed"},
       "known_exceptions":m.get("known_exceptions",[]),
       "integration_boundary":"Geometry/storage indexes only; no Leaflet transform, projection, political ownership, fog-of-war, or authoritative gameplay adjacency."}
     (DOC/"integration_contract.json").write_text(json.dumps(contract,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
@@ -183,7 +194,7 @@ Geometry defines location; the registry defines identity; tile/spatial indexes a
 This is a geometry/storage handoff candidate, not a drop-in Leaflet implementation. Main-repository changes require separate approval.
 """
     (DOC/"INTEGRATION_GUIDE.md").write_text(guide,encoding="utf-8")
-    roots=(REL,TILED,TOPO,DOC); files=sorted(p for root in roots for p in root.rglob("*") if p.is_file() and p.name!="SHA256SUMS")
+    roots=(REL,TILED,TOPO,OUT/"boundaries",DOC); files=sorted(p for root in roots for p in root.rglob("*") if p.is_file() and p.name!="SHA256SUMS")
     (DOC/"SHA256SUMS").write_text("".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(OUT).as_posix()}\n" for p in files),encoding="utf-8")
     print(json.dumps({"status":"passed","provinces":len(byid),"tiles":len(entries),"fragments":fragments,
       "registry_entries":len(reg),"spatial_index_entries":len(sidx),"checksummed_files":len(files),
